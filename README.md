@@ -93,3 +93,8 @@ Format and lint code:
 
 ## Resources
 
+
+## Offline first-50 validation
+
+Validate the fixed priority queue against saved local captures without touching
+SSO, S3, or the database. See [the offline workflow](docs/first-50-offline.md).
