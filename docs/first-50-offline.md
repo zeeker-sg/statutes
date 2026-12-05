@@ -10,6 +10,49 @@ MCP interface.
 
 ## Prepare saved input
 
+### Rehearse one Act with fixtures
+
+Run the example from the checkout with the project environment active. Both
+HTML files contain invented text and version metadata. Use a new directory for
+each run. The command prints the verdict and returns a shell exit code.
+
+```sh
+work=$(mktemp -d)
+python scripts/replay_act.py --act EA1893 \
+  --detail examples/replay/detail.html --candidate examples/replay/candidate.html \
+  --output "$work/run" --verbose
+cat "$work/run/trace.jsonl"
+```
+
+Supply two local HTML paths to replay another saved pair. The CLI copies their
+exact bytes into `raw/` before parsing. Its `provenance.json` records file roles,
+lengths, hashes and replay time. Every receipt identifies the run and marks its
+source as local replay. HTTP status and retrieval time require separate capture
+evidence. Store runs on private local disk outside Git and synced folders.
+
+* `coverage.json` lists expected TOC anchors from the detail page, observed body
+  anchors and substantively extracted anchors, separately for sections and
+  schedules. It lists explicit omissions, heading-only entries, extra anchors
+  and gaps. An unreadable inventory is `null`. Split sections count once.
+* `review/fragments.json` contains the extracted candidate text even for partial
+  inputs. `review/validation.json` records the verdict, reasons and displayed
+  versions. Exit **0** means the fixture passed the structural checks. Exit **1**
+  calls for review, including missing text or uncertain version. Exit **2**
+  means the run could not finish. A run interrupted before the verdict can
+  retain its inputs. Use a fresh output directory to retry.
+* `--verbose` writes `trace.jsonl` inside that run directory. Each line carries
+  the run ID, Act, mode, UTC timestamp, elapsed milliseconds and stage outcome.
+  Look for the two input sizes, parsed and expected counts, and final reasons.
+  Full missing-ID lists are in the coverage receipt. Raw source bytes and
+  extracted text belong in their respective private files. Directories are
+  owner-only (0700) and files are 0600.
+
+The one-Act rehearsal compares page metadata with the replay date as an upper
+bound. It cannot establish original retrieval, publisher delivery or currency.
+Its outputs use a separate format from the first-50 capture inputs below.
+
+### Validate saved original responses
+
 Use a private local input directory outside Git and synced folders. For each ranked Act
 you have separately obtained evidence for, give it a folder named for its exact Act ID.
 The three fixed inputs for the Evidence Act, for example:
@@ -77,8 +120,9 @@ and typed evidence for each provision or schedule anchor. It does not copy sourc
 text. A single writer atomically checkpoints after each Act. On rerun, unchanged
 validated captures are reused only after checking all three input hashes;
 pending, rejected, changed, and missing captures are reconsidered. Do not edit
-the receipt. Restart with an empty private state directory if the ruleset or
-manifest changes.
+the receipt. The revised body checks use ruleset 2. Keep a ruleset 1 receipt
+in place and use a fresh private state directory to revalidate the same inputs.
+Use a fresh directory when the manifest changes as well.
 
 * Exit **0** and `all_50_validated: true`: all 50 passed this offline gate.
 * Exit **1**: at least one ranked Act is pending (missing inputs) or rejected.

@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 
 MANIFEST = Path(__file__).with_name("first_50_manifest.json")
-RULESET = 1  # Bump when changing validation or receipt semantics.
+RULESET = 2  # Bump when changing validation or receipt semantics.
 ORIGIN = "sso.agc.gov.sg"
 SGT = ZoneInfo("Asia/Singapore")
 SECTION = re.compile(r"pr[0-9]+[A-Za-z]*-")
@@ -108,6 +108,13 @@ def inspect_capture(metadata, blob, act, role):
     )
 
 
+def has_version_date(href):
+    try:
+        return "ValidDate" in parse_qs(urlsplit(href).query, keep_blank_values=True)
+    except ValueError:
+        raise Rejected("invalid-selected-version-link") from None
+
+
 def identity(soup, act, role, explicit_date, capture_date):
     filters = []
     for node in soup.select("div.global-vars[data-json]"):
@@ -191,8 +198,7 @@ def identity(soup, act, role, explicit_date, capture_date):
                 {
                     tag["href"]
                     for tag in node.find_all("a", href=True)
-                    if "ValidDate" in parse_qs(urlsplit(tag["href"]).query, keep_blank_values=True)
-                    and "file-download" not in tag.get("class", [])
+                    if has_version_date(tag["href"]) and "file-download" not in tag.get("class", [])
                 }
             ),
             "missing-or-ambiguous-selected-version-link",
@@ -246,9 +252,15 @@ def payload_text(node):
     return node.get_text(" ", strip=True)
 
 
-def inspect_body(soup, expected):
-    body = unique(soup.select("#legis"), "missing-or-ambiguous-legislation-body")
-    require(not body.select(".dms[data-field=seriesId]"), "unresolved-legislation-placeholder")
+def substantive(text):
+    # Section numbers, nested paragraph labels, and punctuation can survive an empty body.
+    text = re.sub(r"^\s*\d+[A-Za-z]*\.?\s*", "", text)
+    text = re.sub(r"[—–-]?\(\s*(?:\d+[a-z]?|[a-z]|[ivxlcdm]+)\s*\)", " ", text, flags=re.I)
+    return bool(re.search(r"\w", text))
+
+
+def body_units(body):
+    """Inventory recognised anchors, including headings whose payload is missing."""
     units = []
     for unit in body.select("div.prov1, div.prov1Rep, div.schedule"):
         if unit.find_parent("div", class_="schedule") is not None:
@@ -258,35 +270,17 @@ def inspect_body(soup, expected):
             header = unique(unit.select("td.sHdr[id]"), "missing-or-ambiguous-schedule-anchor")
             anchor = header["id"]
             require(SCHEDULE.fullmatch(anchor), "unrecognized-schedule-body-anchor")
-            # Heading/caption/reference alone is not a schedule body. Require a
-            # second labelled row/paragraph, or a data table with actual cells.
-            tables = unit.find_all("table", recursive=False)
-            substantive = [
-                t
-                for t in tables
-                if header not in t.descendants
-                and t.select_one(
-                    "td.sProv, td.sPara, td.sSubPara, td.sTxt, td.prov1Txt, "
-                    "td.pTxt, td.pIndentTxt, td.s1Txt, td.def, table.tbl td, table.tbl th"
-                )
-            ]
-            substantive += [
-                t for t in unit.select("div.table-responsive table.tbl") if t.find("td") is not None
-            ]
-            # Some schedules use numbered cells with sBody/sProv* variants.
-            substantive += [
-                cell
-                for cell in unit.find_all("td")
-                if cell is not header
-                and any(
-                    cls.startswith(("sBody", "sProv", "sPara")) for cls in cell.get("class", [])
-                )
-            ]
-            require(
-                any(re.search(r"\w", payload_text(t)) for t in substantive),
-                f"schedule-body-missing:{anchor}",
+            # Use payload cells themselves. Captions, headers and reference rows
+            # can contain words even when every data cell is empty.
+            cells = unit.select(
+                "td.sProv, td.sPara, td.sSubPara, td.sTxt, td.prov1Txt, td.pTxt, td.pIndentTxt, "
+                "td.s1Txt, td.def, table.tbl td"
             )
-            units.append((anchor, "schedule", "text"))
+            cells.extend(unit.find_all("td", class_=re.compile(r"^(sBody|sProv|sPara)")))
+            has_text = any(
+                substantive(payload_text(cell)) for cell in cells if not cell.find_parent("thead")
+            )
+            units.append((anchor, "schedule", "text" if has_text else "missing-body"))
             continue
         if "prov1Rep" in classes:
             anchor = unit.get("id", "")
@@ -300,13 +294,16 @@ def inspect_body(soup, expected):
             continue
         headers = [h for h in unit.select("td.prov1Hdr[id]") if SECTION.fullmatch(h["id"])]
         anchor = unique(headers, "missing-or-ambiguous-section-anchor")["id"]
-        tables = [
-            t for t in unit.find_all("table", recursive=False) if headers[0] not in t.descendants
-        ]
-        words = re.sub(r"^\s*\d+[A-Za-z]*\.?\s*", "", " ".join(payload_text(t) for t in tables))
-        require(re.search(r"\w", words), f"section-body-missing:{anchor}")
-        units.append((anchor, "section", "text"))
+        tables = unit.find_all("table", recursive=False)
+        # Strip heading cells, including nested headings, without discarding their siblings.
+        words = " ".join(payload_text(t) for t in tables)
+        units.append((anchor, "section", "text" if substantive(words) else "missing-body"))
+    return units
 
+
+def check_units(units, expected):
+    for anchor, kind, evidence in units:
+        require(evidence != "missing-body", f"{kind}-body-missing:{anchor}")
     keys = [(a, k) for a, k, _ in units]
     require(len(keys) == len(set(keys)), "duplicate-body-unit")
     missing = sorted(set(expected) - set(keys))
@@ -323,6 +320,12 @@ def inspect_body(soup, expected):
         "no-substantive-section-text",
     )
     return [{"anchor": a, "kind": k, "evidence": status} for a, k, status in units]
+
+
+def inspect_body(soup, expected):
+    body = unique(soup.select("#legis"), "missing-or-ambiguous-legislation-body")
+    require(not body.select(".dms[data-field=seriesId]"), "unresolved-legislation-placeholder")
+    return check_units(body_units(body), expected)
 
 
 def validate_act(act, blobs):

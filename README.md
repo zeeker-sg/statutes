@@ -96,5 +96,8 @@ Format and lint code:
 
 ## Offline first-50 validation
 
+To rehearse a single Act from local HTML and inspect a private development trace,
+follow the [fixture replay example](docs/first-50-offline.md#rehearse-one-act-with-fixtures).
+
 Validate the fixed priority queue against saved local captures without touching
 SSO, S3, or the database. See [the offline workflow](docs/first-50-offline.md).
