@@ -83,14 +83,19 @@ WHERE ((u.kind='section' AND lower(h.target_anchor)=lower('pr'||u.label||'-'))
  WHEN 'THIRD SCHEDULE' THEN 'sc3-' WHEN 'FOURTH SCHEDULE' THEN 'sc4-'
  WHEN 'FIFTH SCHEDULE' THEN 'sc5-' WHEN 'SIXTH SCHEDULE' THEN 'sc6-'
  WHEN 'SEVENTH SCHEDULE' THEN 'sc7-' WHEN 'EIGHTH SCHEDULE' THEN 'sc8-'
- WHEN 'NINTH SCHEDULE' THEN 'sc9-' WHEN 'TENTH SCHEDULE' THEN 'sc10-' END))
+ WHEN 'NINTH SCHEDULE' THEN 'sc9-' WHEN 'TENTH SCHEDULE' THEN 'sc10-'
+ WHEN 'ELEVENTH SCHEDULE' THEN 'sc11-' WHEN 'TWELFTH SCHEDULE' THEN 'sc12-'
+ WHEN 'THIRTEENTH SCHEDULE' THEN 'sc13-' WHEN 'FOURTEENTH SCHEDULE' THEN 'sc14-'
+ WHEN 'FIFTEENTH SCHEDULE' THEN 'sc15-' WHEN 'SIXTEENTH SCHEDULE' THEN 'sc16-'
+ WHEN 'SEVENTEENTH SCHEDULE' THEN 'sc17-' WHEN 'EIGHTEENTH SCHEDULE' THEN 'sc18-'
+ WHEN 'NINETEENTH SCHEDULE' THEN 'sc19-' WHEN 'TWENTIETH SCHEDULE' THEN 'sc20-' END))
  AND (h.resolved_url LIKE 'https://sso.agc.gov.sg/Act/'||p.act||'?%'
  OR h.resolved_url LIKE 'https://sso.agc.gov.sg/Act/'||p.act||'#%');
 """
 RANGE = re.compile(r"^(\d+)\.\s+to\s+(\d+)\.\s+\[Repealed(?:[^]]*)\]", re.I)
 SECTION = re.compile(r"^(\d+[A-Z]*)\s*\.(?=\s|[—–]|$)")
 SCHEDULE = re.compile(
-    r"^(?:(?:THE|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|[0-9]+(?:ST|ND|RD|TH)?)\s+)?SCHEDULE$"
+    r"^(?:(?:THE|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|ELEVENTH|TWELFTH|THIRTEENTH|FOURTEENTH|FIFTEENTH|SIXTEENTH|SEVENTEENTH|EIGHTEENTH|NINETEENTH|TWENTIETH|[0-9]+(?:ST|ND|RD|TH)?)\s+)?SCHEDULE$"
 )
 FOOTER = re.compile(r"Informal Consolidation\s*[–—-]\s*version in force from\s*(\d+/\d+/\d{4})")
 BODY = re.compile(r"^An Act(?:\s|$)", re.I)
@@ -325,7 +330,7 @@ def infer_units(pages):
     expected_schedules = {}
     if toc is not None and body is not None:
         for p, _, s in lines[toc + 1 : body]:
-            schedule_label = re.split(r"\s+[—–-]\s+", s.strip(), maxsplit=1)[0].upper()
+            schedule_label = re.split(r"\s*[—–]\s*|\s+-\s+", s.strip(), maxsplit=1)[0].upper()
             if SCHEDULE.fullmatch(schedule_label):
                 expected_schedules.setdefault(schedule_label, (s.strip(), p))
                 continue
