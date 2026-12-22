@@ -142,6 +142,9 @@ def verify(database: Path, root: Path | None = None):
             "logical_sha256": logical.hexdigest(),
             "manifest_sha256": pin,
             "retained": status,
+            "receipts": dict(
+                db.execute("SELECT receipt_status,count(*) FROM artifacts GROUP BY receipt_status")
+            ),
             "parse": parse,
             "pdf_unit_status": units,
             "pdf_pages": db.execute("SELECT count(*) FROM pdf_pages").fetchone()[0],

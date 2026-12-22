@@ -12,8 +12,9 @@ import sqlite3
 import stat
 import subprocess
 from collections import Counter
+from datetime import date, datetime
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -114,7 +115,6 @@ def load_manifest(path: Path):
         raise ValueError("manifest requires version=1 and artifacts list")
     if not doc["artifacts"]:
         raise ValueError("empty manifest")
-    seen = set()
     for item in doc["artifacts"]:
         if (
             not isinstance(item, dict)
@@ -163,42 +163,72 @@ def load_manifest(path: Path):
                 or not 0 < length <= LIMIT
             ):
                 raise ValueError("saved artifact requires valid size and SHA-256")
-        key = (
-            item["act"],
-            item.get("edition"),
-            item["role"],
-            item.get("path"),
-            item.get("source_url"),
-        )
-        if key in seen:
-            raise ValueError("duplicate artifact receipt")
-        seen.add(key)
     return raw, doc["artifacts"]
 
 
+def normalized_utc(value):
+    """Accept either ISO T or ledger-space separator without changing the instant."""
+    if not isinstance(value, str):
+        return None
+    value = value.replace(" ", "T", 1)
+    if not gate.UTC_CAPTURE.fullmatch(value):
+        return None
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+def normalized_edition(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        if re.fullmatch(r"\d{8}", value):
+            return datetime.strptime(value, "%Y%m%d").date().isoformat()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return date.fromisoformat(value).isoformat()
+    except ValueError:
+        pass
+    return None
+
+
 def receipt_status(item):
-    # A recorded successful exchange is not independent network attestation.
+    # Missing fields are unknown, not contradictions. Preserve original receipt JSON.
     if item["origin"] != "capture":
         return "manual-unattested" if item["origin"] == "manual" else "synthetic"
     if item.get("status", "saved") != "saved":
         return "capture-not-saved"
+    fields = ("source_url", "final_url", "http_status", "retrieved_at", "content_type")
+    missing = any(item.get(k) is None or item.get(k) == "" for k in fields)
     try:
-        origin = urlsplit(item.get("source_url") or "")
-        final = urlsplit(item.get("final_url") or "")
-        stamp = item.get("retrieved_at") or ""
-        mime = (item.get("content_type") or "").split(";")[0].strip().lower()
-        expected_mime = "application/pdf" if item["role"] == "pdf" else "text/html"
-        if (
-            origin.scheme == final.scheme == "https"
-            and origin.netloc == final.netloc == gate.ORIGIN
-            and item.get("http_status") == 200
-            and gate.UTC_CAPTURE.fullmatch(stamp)
-            and mime == expected_mime
-        ):
-            return "recorded-response"
+        for key in ("source_url", "final_url"):
+            if item.get(key):
+                url = urlsplit(item[key])
+                if url.scheme != "https" or url.netloc != gate.ORIGIN:
+                    return "conflicting-receipt"
+                if item["role"] == "pdf":
+                    dates = parse_qs(url.query).get("ValidDate", [])
+                    if url.path != "/Act/" + item["act"] or len(dates) != 1:
+                        return "conflicting-receipt"
+                    requested = normalized_edition(dates[0])
+                    if requested is None or (
+                        item.get("edition") and requested != normalized_edition(item["edition"])
+                    ):
+                        return "conflicting-receipt"
+        if item.get("http_status") is not None and item["http_status"] != 200:
+            return "conflicting-receipt"
+        if item.get("retrieved_at") and normalized_utc(item["retrieved_at"]) is None:
+            return "conflicting-receipt"
+        if item.get("edition") and normalized_edition(item["edition"]) is None:
+            return "conflicting-receipt"
+        if item.get("content_type"):
+            mime = item["content_type"].split(";")[0].strip().lower()
+            if mime != ("application/pdf" if item["role"] == "pdf" else "text/html"):
+                return "conflicting-receipt"
     except ValueError:
-        pass
-    return "incomplete-or-conflicting-receipt"
+        return "conflicting-receipt"
+    return "incomplete-receipt" if missing else "recorded-response"
 
 
 def retain(db, root, n, item):
@@ -235,7 +265,7 @@ def retain(db, root, n, item):
             n,
             item["act"],
             item.get("title"),
-            item.get("edition"),
+            normalized_edition(item.get("edition")),
             item.get("rank"),
             item["role"],
             item.get("path"),
@@ -245,7 +275,7 @@ def retain(db, root, n, item):
             len(data) if data is not None else None,
             item.get("source_url"),
             item.get("final_url"),
-            item.get("retrieved_at"),
+            normalized_utc(item.get("retrieved_at")),
             item.get("http_status"),
             item.get("content_type"),
             item["origin"],
@@ -406,8 +436,6 @@ def parse_pdf(db, n, item, data):
     )
     # Commit page text independently of the optional candidate parser below.
     db.commit()
-    from datetime import datetime
-
     try:
         info = subprocess.run(
             ["pdfinfo", "-"],
@@ -431,7 +459,7 @@ def parse_pdf(db, n, item, data):
                 dates.add(datetime.strptime(match[1], "%d/%m/%Y").date().isoformat())
             except ValueError:
                 issues.append("invalid-printed-imprint")
-    edition = item.get("edition")
+    edition = normalized_edition(item.get("edition"))
     edition_status = (
         "printed-date-match"
         if edition and dates == {edition}
@@ -457,14 +485,54 @@ def parse_pdf(db, n, item, data):
     return "partial-review" if issues else "parsed-review", "; ".join(issues) or None
 
 
+def observed_toc(soup, act):
+    """Keep recognizable TOC anchors even when neighboring links are malformed."""
+    navs = soup.select("nav#toc")
+    if len(navs) != 1:
+        return None, ["missing-or-ambiguous-toc"]
+    rows, issues, seen = [], [], set()
+    for link in navs[0].select("a.nav-link"):
+        href = link.get("href", "")
+        try:
+            target = urlsplit(href)
+        except ValueError:
+            issues.append("invalid-toc-link")
+            continue
+        anchor = target.fragment
+        if (
+            (target.scheme and target.scheme != "https")
+            or (target.netloc and target.netloc != gate.ORIGIN)
+            or (target.path and target.path != "/Act/" + act)
+        ):
+            if anchor.startswith(("pr", "Sc")) or link.has_attr("data-part"):
+                issues.append("unrecognized-toc-link-origin")
+            continue
+        if re.fullmatch(r"Sc(?:[0-9]+[A-Za-z]*)?-", anchor):
+            kind = "schedule"
+        elif gate.SECTION.fullmatch(anchor):
+            kind = "section"
+            if not link.has_attr("data-part"):
+                issues.append("unexpected-provision-toc-markup")
+        else:
+            if anchor.startswith("Sc"):
+                issues.append("unrecognized-schedule-toc-anchor")
+            elif link.has_attr("data-part") or anchor.startswith("pr"):
+                issues.append("unrecognized-provision-toc-anchor")
+            continue
+        key = (anchor, kind)
+        if key in seen:
+            issues.append("duplicate-toc-unit")
+        else:
+            rows.append(key)
+            seen.add(key)
+    if not any(k == "section" for _, k in rows):
+        issues.append("no-sections-in-toc")
+    return rows, list(dict.fromkeys(issues))
+
+
 def parse_html(db, n, item, data):
     soup = BeautifulSoup(data, "lxml")
-    expected = None
-    issues = []
-    try:
-        expected = gate.expected_units(soup)
-    except ValueError as exc:
-        issues.append(str(exc))
+    expected, issues = observed_toc(soup, item["act"])
     placeholders = len(soup.select(".dms[data-field=seriesId]"))
     base = item.get("final_url") or item.get("source_url")
     for ordinal, link in enumerate(soup.select("a[href]")):
@@ -540,6 +608,15 @@ def run(manifest: Path, root: Path, output: Path):
             with db:
                 retain(db, root, n, item)
         with db:
+            # Exact repeated saved rows retain their receipt and BLOB reference, but
+            # do not multiply candidate text. Separate failed attempts remain rows.
+            db.execute("""UPDATE artifacts SET parse_status='duplicate-receipt',
+                issue='identical earlier saved receipt'
+                WHERE parse_status='pending' AND EXISTS(
+                SELECT 1 FROM artifacts e WHERE e.id < artifacts.id
+                AND e.receipt_json=artifacts.receipt_json
+                AND e.actual_sha256=artifacts.actual_sha256
+                AND e.retained_status='verified-bytes')""")
             db.execute("UPDATE batches SET state='parsing' WHERE id=1")
         for n, item in enumerate(items, 1):
             row = db.execute(
@@ -579,6 +656,9 @@ def run(manifest: Path, root: Path, output: Path):
         return {
             "artifacts": len(items),
             "retained": summary,
+            "receipts": dict(
+                db.execute("SELECT receipt_status,count(*) FROM artifacts GROUP BY receipt_status")
+            ),
             "parsed": parsed,
             "pdf_pages": db.execute("SELECT count(*) FROM pdf_pages").fetchone()[0],
             "pdf_units": db.execute("SELECT count(*) FROM pdf_units").fetchone()[0],

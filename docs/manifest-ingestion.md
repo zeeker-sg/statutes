@@ -110,3 +110,26 @@ snapshot digest plus aggregate parse/coverage counters. It emits no raw text
 or BLOBs. Compare the logical digest across repeat builds; an integrity pass
 does not imply complete parsing or legal accuracy. A partial-review snapshot can
 pass integrity without becoming publishable.
+
+### Runner receipt reconciliation
+
+Existing captures may lack the original response MIME or final URL. Preserve
+the fields actually present: `incomplete-receipt` means missing evidence,
+whereas `conflicting-receipt` means a supplied field contradicts the expected
+response. Neither is a verified publisher exchange. Hash/size-verified bytes
+are retained and reviewed in both cases. Ledger timestamps using a space
+separator are normalized to UTC ISO T only after validation; the original
+receipt JSON remains unchanged.
+
+Editions accept ISO or compact date form; an Act identifier accidentally copied
+into an edition is not a date. Historical receipt adapters must reconcile the
+recorded URL's actual ValidDate rather than copy swapped legacy field names.
+Invalid edition claims are preserved but not promoted to normalized keys.
+
+Keep every failed attempt as a separate manifest row (timestamp/attempt evidence
+and error if available), even if the URL is repeated. Exact repeated saved
+receipts share their BLOB and preserve their receipt row, marked
+`duplicate-receipt` rather than multiplying extracted text. Partial HTML TOCs
+retain all recognized entries, including the observed singular `Sc-` schedule
+anchor and query-plus-fragment links; malformed neighbor links remain review
+issues rather than invalidating the whole inventory.

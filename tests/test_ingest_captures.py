@@ -138,23 +138,71 @@ def test_receipt_state_not_same_as_byte_identity():
         b"fake",
         origin="capture",
         http_status=200,
-        source_url="https://sso.agc.gov.sg/Act/EA1893",
-        final_url="https://sso.agc.gov.sg/Act/EA1893",
+        source_url="https://sso.agc.gov.sg/Act/EA1893?ValidDate=20260101&ViewType=Pdf",
+        final_url="https://sso.agc.gov.sg/Act/EA1893?ValidDate=20260101&ViewType=Pdf",
         content_type="application/pdf",
         retrieved_at="2026-01-01T00:00:00Z",
     )
     assert ingest.receipt_status(item) == "recorded-response"
-    assert ingest.receipt_status(item | {"http_status": 403}) == "incomplete-or-conflicting-receipt"
+    assert ingest.receipt_status(item | {"http_status": 403}) == "conflicting-receipt"
+    assert (
+        ingest.receipt_status(item | {"final_url": None, "content_type": None})
+        == "incomplete-receipt"
+    )
+    assert (
+        ingest.receipt_status(item | {"final_url": None, "http_status": 403})
+        == "conflicting-receipt"
+    )
+    assert (
+        ingest.receipt_status(item | {"retrieved_at": "2026-01-01 00:00:00Z"})
+        == "recorded-response"
+    )
+    assert ingest.receipt_status(item | {"edition": "EA1893"}) == "conflicting-receipt"
+    assert ingest.receipt_status(item | {"edition": "20260101"}) == "recorded-response"
+    assert ingest.normalized_edition("EA1893") is None
+    assert ingest.normalized_utc("2026-02-30 00:00:00Z") is None
     assert ingest.receipt_status(item | {"origin": "manual"}) == "manual-unattested"
 
 
-def test_reject_traversal_and_duplicate_rows(tmp_path):
+def test_reject_traversal_and_keep_repeated_receipts(tmp_path):
     data = b"x"
     with pytest.raises(ValueError, match="safe relative path"):
         ingest.load_manifest(manifest(tmp_path, [card("../secret.pdf", data)]))
-    entry = card("good.pdf", data)
-    with pytest.raises(ValueError, match="duplicate"):
-        ingest.load_manifest(manifest(tmp_path, [entry, entry]))
+    data = b"<html><title>sample</title></html>"
+    (tmp_path / "good.html").write_bytes(data)
+    entry = card("good.html", data, "detail")
+    failed = {
+        "act": "EA1893",
+        "edition": "2026-01-01",
+        "role": "pdf",
+        "origin": "capture",
+        "status": "failed",
+        "source_url": "https://sso.agc.gov.sg/Act/EA1893",
+    }
+    path = tmp_path / "stage.sqlite"
+    ingest.run(
+        manifest(
+            tmp_path,
+            [
+                entry,
+                entry,
+                failed | {"error": "timeout"},
+                failed | {"error": "transport"},
+                failed | {"error": "404"},
+            ],
+        ),
+        tmp_path,
+        path,
+    )
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM artifacts").fetchone() == (5,)
+        assert db.execute("SELECT count(*) FROM blobs").fetchone() == (1,)
+        assert db.execute("SELECT parse_status FROM artifacts WHERE id=2").fetchone() == (
+            "duplicate-receipt",
+        )
+        assert db.execute(
+            "SELECT issue FROM artifacts WHERE capture_status='failed' ORDER BY id"
+        ).fetchall() == [("timeout",), ("transport",), ("404",)]
 
 
 def test_observed_html_link_candidates_only(tmp_path, monkeypatch):
@@ -196,3 +244,15 @@ def test_verifier_readback_and_corruption(tmp_path):
     b = verify(path)
     assert not b["integrity_ok"]
     assert any(i.startswith("stored-blob-corrupt:") for i in b["issues"])
+
+
+def test_partial_toc_keeps_known_and_singular_schedule():
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(
+        '<nav id="toc"><a class="nav-link" data-part="" href="?ProvIds=P15-#pr177-">177. Example</a><a class="nav-link" href="?ProvIds=Sc-#Sc-">Schedule</a><a class="nav-link" href="#ScBad">Malformed</a><a class="nav-link" data-part="" href="#bad">Malformed</a></nav>',
+        "lxml",
+    )
+    units, issues = ingest.observed_toc(soup, "EA1893")
+    assert units == [("pr177-", "section"), ("Sc-", "schedule")]
+    assert set(issues) == {"unrecognized-schedule-toc-anchor", "unrecognized-provision-toc-anchor"}
