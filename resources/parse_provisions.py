@@ -391,12 +391,11 @@ def _section_fragment(
         if match:
             num = match.group(1)
 
-    body_tables = []
-    for table in unit.find_all("table", recursive=False):
-        if table.find("td", class_="prov1Hdr") is not None:
-            continue
-        body_tables.append(table)
-    text, nodes, notes = _flatten(body_tables)
+    # A body table can also contain subsection headings (e.g. EA1893 s 3).
+    # Remove just the section's own heading from our private parse tree.
+    if header is not None:
+        header.extract()
+    text, nodes, notes = _flatten(unit.find_all("table", recursive=False))
     if not text and not heading:
         return None
     if num is None:
@@ -443,7 +442,7 @@ def _schedule_fragment(
 
 
 def parse_provisions(
-    html: str, shorthand: str, max_chars: Optional[int] = None
+    html: str, shorthand: str, max_chars: Optional[int] = None, *, include_anchors: bool = False
 ) -> List[Dict[str, Any]]:
     """Parse assembled Act body HTML into ``acts_fragments``-shaped dicts.
 
@@ -453,6 +452,8 @@ def parse_provisions(
     ``provision_num``, ``unit_kind`` (``longtitle | section | schedule``),
     ``heading``, ``part_num``, ``part_heading``, ``seq`` (0-based document
     order), ``content_text``, ``structure_json``, ``source_notes``.
+    With include_anchors, section and schedule fragments also carry the source
+    heading ID for comparison with an independent table of contents.
     Primary keys are NOT minted here — the resource hashes
     ``{parent_id}:{provision_id}`` per the PRD identity rules.
 
@@ -494,6 +495,9 @@ def parse_provisions(
         and ({"prov1", "schedule"} & set(tag["class"]))
     )
     for unit in units:
+        if include_anchors:
+            header = unit.select_one("td.sHdr" if "schedule" in unit["class"] else "td.prov1Hdr")
+            source_anchor = header.get("id") if header else None
         if "prov1" in unit["class"]:
             if unit.find_parent("div", class_="schedule") is not None:
                 continue  # flattened as part of its schedule
@@ -504,6 +508,8 @@ def parse_provisions(
         if built is None:
             continue
         fragment, nodes = built
+        if include_anchors:
+            fragment["source_anchor"] = source_anchor
         if fragment["unit_kind"] == "section" and fragment["provision_num"] is None:
             # Deterministic document-order fallback (see docstring): never let
             # two number-less sections share an ".../sNone" identity.
