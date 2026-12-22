@@ -178,3 +178,21 @@ def test_observed_html_link_candidates_only(tmp_path, monkeypatch):
     with sqlite3.connect(path) as db:
         rows = db.execute("SELECT label,href FROM unit_link_candidates ORDER BY label").fetchall()
         assert rows == [("177", "?ProvIds=P15-#pr177-"), ("SECOND SCHEDULE", "?ProvIds=Sc2-#Sc2-")]
+
+
+def test_verifier_readback_and_corruption(tmp_path):
+    from scripts.verify_capture_stage import verify
+
+    data = b"<html><title>synthetic</title></html>"
+    (tmp_path / "detail.html").write_bytes(data)
+    path = tmp_path / "stage.sqlite"
+    ingest.run(manifest(tmp_path, [card("detail.html", data, "detail")]), tmp_path, path)
+    a = verify(path, tmp_path)
+    assert a["integrity_ok"] and a["source_readbacks"] == 1
+    assert len(a["logical_sha256"]) == 64
+    assert verify(path)["logical_sha256"] == a["logical_sha256"]
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE blobs SET content=?", (b"changed",))
+    b = verify(path)
+    assert not b["integrity_ok"]
+    assert any(i.startswith("stored-blob-corrupt:") for i in b["issues"])

@@ -95,3 +95,18 @@ The snapshot is not a public Statutes database. Final Zeeker schema, currency,
 HTML/PDF content agreement, exact navigation and complex layout remain review
 gates. The objective is to make the raw source and whatever was extracted
 available immediately, while preserving the evidence needed to improve it.
+
+## Independent readback of a finished snapshot
+
+```sh
+python -m scripts.verify_capture_stage --database /private/stage.sqlite \
+  --root /private/artifact-directory
+```
+
+This read-only receipt recomputes manifest, raw BLOB and page-text SHA-256s,
+checks the manifest row inventory, SQLite integrity and foreign keys, optionally
+compares every retained artifact to its local original, and reports a logical
+snapshot digest plus aggregate parse/coverage counters. It emits no raw text
+or BLOBs. Compare the logical digest across repeat builds; an integrity pass
+does not imply complete parsing or legal accuracy. A partial-review snapshot can
+pass integrity without becoming publishable.
