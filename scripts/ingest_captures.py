@@ -322,8 +322,13 @@ def infer_units(pages):
         None,
     )
     expected = {}
+    expected_schedules = {}
     if toc is not None and body is not None:
         for p, _, s in lines[toc + 1 : body]:
+            schedule_label = re.split(r"\s+[—–-]\s+", s.strip(), maxsplit=1)[0].upper()
+            if SCHEDULE.fullmatch(schedule_label):
+                expected_schedules.setdefault(schedule_label, (s.strip(), p))
+                continue
             if group := RANGE.match(s.strip()):
                 first, last = map(int, group.groups())
                 if 0 < first <= last <= first + 200:
@@ -343,7 +348,16 @@ def infer_units(pages):
         s = text.strip()
         if SCHEDULE.fullmatch(s):
             in_schedule = True
-            hits.append((i, s, "schedule", None, "schedule-heading"))
+            title = expected_schedules.get(s, (None, None))[0]
+            hits.append(
+                (
+                    i,
+                    s,
+                    "schedule",
+                    title,
+                    "schedule-heading" if title else "schedule-heading-no-toc",
+                )
+            )
         elif not in_schedule and (group := RANGE.match(s)):
             first, last = map(int, group.groups())
             if 0 < first <= last <= first + 200:
@@ -393,7 +407,9 @@ def infer_units(pages):
                     "first_line": rows[0][1],
                     "last_line": rows[-1][1],
                     "signal": signal,
-                    "toc_page": expected.get(label, (None, None))[1],
+                    "toc_page": (expected_schedules if kind == "schedule" else expected).get(
+                        label, (None, None)
+                    )[1],
                 },
             )
         )
@@ -401,6 +417,11 @@ def infer_units(pages):
         if (label, "section") not in counts:
             results.append(
                 (label, "section", title, None, None, None, "not-extracted", {"toc_page": page})
+            )
+    for label, (title, page) in expected_schedules.items():
+        if (label, "schedule") not in counts:
+            results.append(
+                (label, "schedule", title, None, None, None, "not-extracted", {"toc_page": page})
             )
     return toc is not None, body is not None, results
 
@@ -478,7 +499,11 @@ def parse_pdf(db, n, item, data):
         issues.append("unlocated-toc-or-body")
     if edition_status != "printed-date-match":
         issues.append(edition_status)
-    if any(u[6] in {"not-extracted", "ambiguous-candidate", "numbered-candidate"} for u in units):
+    if any(
+        u[6]
+        in {"not-extracted", "ambiguous-candidate", "numbered-candidate", "schedule-heading-no-toc"}
+        for u in units
+    ):
         issues.append("candidate-coverage-needs-review")
     if not any(p.strip() for p in layout):
         issues.append("empty-text")

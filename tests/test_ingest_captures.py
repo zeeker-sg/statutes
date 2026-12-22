@@ -256,3 +256,23 @@ def test_partial_toc_keeps_known_and_singular_schedule():
     units, issues = ingest.observed_toc(soup, "EA1893")
     assert units == [("pr177-", "section"), ("Sc-", "schedule")]
     assert set(issues) == {"unrecognized-schedule-toc-anchor", "unrecognized-provision-toc-anchor"}
+
+
+def test_schedule_toc_missing_body_is_retained():
+    page = """ARRANGEMENT OF SECTIONS
+1. Short title
+First Schedule — Examples
+Second Schedule — More examples
+An Act for a synthetic example
+Short title
+1. Imaginary text.
+FIRST SCHEDULE
+Example content"""
+    _, _, units = ingest.infer_units([page])
+    schedules = {u[0]: u for u in units if u[1] == "schedule"}
+    assert schedules["FIRST SCHEDULE"][6] == "schedule-heading"
+    assert schedules["SECOND SCHEDULE"][6] == "not-extracted"
+    assert schedules["SECOND SCHEDULE"][7]["toc_page"] == 1
+    _, _, units = ingest.infer_units([page + "\nSECOND SCHEDULE\nMore text"])
+    schedules = {u[0]: u for u in units if u[1] == "schedule"}
+    assert schedules["SECOND SCHEDULE"][6] == "schedule-heading"
