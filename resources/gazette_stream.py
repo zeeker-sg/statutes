@@ -59,6 +59,7 @@ from sqlite_utils.db import Table
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_state  # noqa: E402
 import ids  # noqa: E402
+import offline_seed  # noqa: E402
 import parse_supp  # noqa: E402
 import sso_client  # noqa: E402
 import sso_window  # noqa: E402
@@ -169,8 +170,13 @@ def fetch_data(existing_table: Optional[Table]) -> List[Dict[str, Any]]:
     (the per-(series, year) cursor is monotonic, so the next nightly run
     picks up exactly where this one stopped).
     """
+    if offline_seed.enabled():
+        offline_seed.guard()
     db = existing_table.db if existing_table is not None else build_state.connect_db()
     ensure_schema(db)
+    if offline_seed.enabled():
+        offline_seed.guard()
+        return []
 
     new_rows: List[Dict[str, Any]] = []
     now = _now_iso()

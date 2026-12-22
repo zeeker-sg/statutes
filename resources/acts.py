@@ -64,6 +64,7 @@ from sqlite_utils.db import Table
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_state  # noqa: E402
 import ids  # noqa: E402
+import offline_seed  # noqa: E402
 import parse_detail  # noqa: E402
 import parse_listing  # noqa: E402
 import parse_provisions  # noqa: E402
@@ -317,6 +318,11 @@ def fetch_data(existing_table: Optional[Table]) -> List[Dict[str, Any]]:
     build", so we skip crawling AND extraction and return the empty context.
     A stale/missing marker (next nightly run, wiped CI disk) runs normally.
     """
+    if offline_seed.enabled():
+        plans = offline_seed.get_plan()
+        db = existing_table.db if existing_table is not None else build_state.connect_db()
+        ensure_schema(db)
+        return offline_seed.update_catalog(db, plans)
     if build_state.marker_is_fresh():
         click.echo(
             "acts: fresh build marker — fragments-context invocation; "
@@ -395,6 +401,8 @@ def fetch_fragments_data(
     Re-extracted works have their old fragments deleted first (wholesale
     replacement per the PRD), making this idempotent within and across runs.
     """
+    if offline_seed.enabled():
+        offline_seed.guard()
     db = (
         existing_fragments_table.db
         if existing_fragments_table is not None
@@ -402,6 +410,8 @@ def fetch_fragments_data(
     )
     ensure_schema(db)
 
+    if offline_seed.enabled():
+        return offline_seed.fragments(db, offline_seed.get_plan())
     rows: List[Dict[str, Any]] = []
     cache_files = sorted(sso_client.EXTRACTION_CACHE_DIR.glob("*.json"))
     for path in cache_files:

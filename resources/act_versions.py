@@ -37,6 +37,7 @@ from sqlite_utils.db import Table
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_state  # noqa: E402
 import ids  # noqa: E402
+import offline_seed  # noqa: E402
 import sso_client  # noqa: E402
 
 #: Pre-created schema: zeeker only creates the table from returned rows AFTER
@@ -78,8 +79,12 @@ def fetch_data(existing_table: Optional[Table]) -> List[Dict[str, Any]]:
     Returns only rows whose ``(act_id, valid_date)`` identity is new;
     ``is_current`` drift on known rows is updated in place.
     """
+    if offline_seed.enabled():
+        offline_seed.guard()
     db = existing_table.db if existing_table is not None else build_state.connect_db()
     ensure_schema(db)
+    if offline_seed.enabled():
+        return offline_seed.version_rows(db, offline_seed.get_plan())
 
     existing_current: Dict[str, int] = {}
     if existing_table is not None:
